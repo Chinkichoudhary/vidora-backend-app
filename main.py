@@ -2023,38 +2023,51 @@ async def edit_upload_image(
     return {"image_file": filename}
 
 
+PHOTO_STYLES = {
+    "cartoon": ("illustration", " cartoon"),
+    "sketch": ("illustration", " sketch drawing"),
+    "vector": ("vector", ""),
+    "photo": ("photo", ""),
+}
+
+
 @app.get("/edit/{job_id}/photos")
-def edit_search_photos(job_id: str, q: str, current_user=Depends(get_current_user)):
+def edit_search_photos(
+    job_id: str,
+    q: str,
+    style: str = "cartoon",
+    current_user=Depends(get_current_user),
+):
     job = _get_owned_job(job_id, current_user)
     key = os.getenv("PIXABAY_API_KEY")
     if not key:
         raise HTTPException(status_code=503, detail="Photo search is not set up yet.")
-    query = q.strip()[:100]
-    if not query:
+    base = q.strip()[:80]
+    if not base:
         raise HTTPException(status_code=400, detail="Type something to search for.")
     if job.get("photo_searches", 0) >= EDIT_MAX_PHOTO_SEARCHES:
-        raise HTTPException(status_code=429, detail="You've reached the photo search limit for this video.")
+        raise HTTPException(status_code=429, detail="You've reached the search limit for this video.")
     job["photo_searches"] = job.get("photo_searches", 0) + 1
 
+    image_type, suffix = PHOTO_STYLES.get(style, PHOTO_STYLES["cartoon"])
+    params = {
+        "key": key,
+        "q": (base + suffix).strip(),
+        "image_type": image_type,
+        "safesearch": "true",
+        "per_page": 12,
+    }
+    if image_type == "photo":
+        params["orientation"] = "horizontal"
+
     try:
-        r = http_requests.get(
-            "https://pixabay.com/api/",
-            params={
-                "key": key,
-                "q": query,
-                "image_type": "photo",
-                "orientation": "horizontal",
-                "safesearch": "true",
-                "per_page": 12,
-            },
-            timeout=12,
-        )
+        r = http_requests.get("https://pixabay.com/api/", params=params, timeout=12)
     except Exception as e:
         print("Pixabay error:", e, flush=True)
-        raise HTTPException(status_code=502, detail="Photo search is unavailable right now.")
+        raise HTTPException(status_code=502, detail="Search is unavailable right now.")
     if r.status_code != 200:
         print("Pixabay status:", r.status_code, r.text[:200], flush=True)
-        raise HTTPException(status_code=502, detail="Photo search is unavailable right now.")
+        raise HTTPException(status_code=502, detail="Search is unavailable right now.")
 
     allowed = photo_allowlist.setdefault(job_id, [])
     photos = []
@@ -2070,11 +2083,9 @@ def edit_search_photos(job_id: str, q: str, current_user=Depends(get_current_use
                 "page": p.get("pageURL", ""),
             })
             allowed.append(full)
-    # keep the allow-list small
     if len(allowed) > 300:
         del allowed[: len(allowed) - 300]
     return {"photos": photos}
-
 
 @app.post("/edit/{job_id}/use-photo")
 def edit_use_photo(

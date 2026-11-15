@@ -13,6 +13,7 @@ import { QuoteScene } from "./QuoteScene";
 import { OutroScene } from "./OutroScene";
 import { VideoComposition } from "./VideoComposition";
 import { sampleScenes } from "./sampleScenes";
+import { sceneFrames } from "./timing";
 
 export const RemotionRoot: React.FC = () => {
   return (
@@ -192,11 +193,7 @@ export const RemotionRoot: React.FC = () => {
             QuoteScene: 180,
             OutroScene: 210,
           };
-          const sceneDuration =
-            (scene as any).duration_frames ||
-            durations[(scene as any).type] ||
-            150;
-          return total + sceneDuration;
+                    return total + sceneFrames(scene, durations[(scene as any).type] || 150);
         }, 0)}
         fps={30}
         width={1280}

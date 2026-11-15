@@ -1,6 +1,7 @@
 import React from "react";
 import {
   AbsoluteFill,
+  Easing,
   Img,
   interpolate,
   spring,
@@ -43,13 +44,19 @@ export const SceneOverlay: React.FC<{ scene: any }> = ({ scene }) => {
   if (!hasImage && !hasChar) return null;
 
   const pop = spring({
-    frame: frame - 12,
+    frame: frame - 2,
     fps,
-    config: { damping: 13, stiffness: 110, mass: 0.7 },
+    config: { damping: 9, stiffness: 120, mass: 0.7 },
   });
-  const fade = interpolate(frame, [12, 26], [0, 1], {
+  const fade = interpolate(frame, [2, 12], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
+  });
+  // wipe-in so the picture looks like it is being drawn
+  const reveal = interpolate(frame, [2, 22], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.out(Easing.cubic),
   });
 
   const imgW = ((scene.image_size || 26) / 100) * width;
@@ -63,11 +70,13 @@ export const SceneOverlay: React.FC<{ scene: any }> = ({ scene }) => {
             style={{
               width: imgW,
               opacity: fade,
-              transform: `scale(${0.85 + 0.15 * pop})`,
-              borderRadius: 20,
-              overflow: "hidden",
-              border: "3px solid rgba(255,255,255,0.18)",
-              boxShadow: "0 20px 50px rgba(0,0,0,0.5)",
+              transform: `rotate(${-2 - (1 - pop) * 6}deg) scale(${0.7 + 0.3 * pop})`,
+              background: "#ffffff",
+              padding: 10,
+              borderRadius: 22,
+              border: "3px solid #1e1b4b",
+              boxShadow: "0 18px 40px rgba(0,0,0,0.45)",
+              clipPath: `inset(0 ${(1 - reveal) * 100}% 0 0)`,
             }}
           >
             <Img
@@ -75,8 +84,9 @@ export const SceneOverlay: React.FC<{ scene: any }> = ({ scene }) => {
               style={{
                 width: "100%",
                 aspectRatio: "4 / 3",
-                objectFit: "cover",
+                objectFit: "contain",
                 display: "block",
+                borderRadius: 12,
               }}
             />
           </div>

@@ -1,4 +1,4 @@
-import { Series, AbsoluteFill, Audio, staticFile } from "remotion";
+import { Series, Sequence, AbsoluteFill, Audio, staticFile } from "remotion";
 import React from "react";
 import { TitleIntro } from "./TitleIntro";
 import { DefinitionScene } from "./DefinitionScene";
@@ -13,6 +13,8 @@ import { OutroScene } from "./OutroScene";
 import { PresenterBar } from "./PresenterBar";
 import { SceneTransition } from "./SceneTransition";
 import { SceneOverlay } from "./SceneOverlay";
+import { sceneExtras, sceneFrames } from "./timing";
+
 const SCENE_DURATIONS: Record<string, number> = {
   TitleIntro: 150,
   DefinitionScene: 180,
@@ -31,19 +33,9 @@ const renderScene = (scene: any): React.ReactNode => {
     case "TitleIntro":
       return <TitleIntro topic={scene.topic} />;
     case "DefinitionScene":
-      return (
-        <DefinitionScene
-          term={scene.term}
-          explanation={scene.explanation}
-        />
-      );
+      return <DefinitionScene term={scene.term} explanation={scene.explanation} />;
     case "BulletScene":
-      return (
-        <BulletScene
-          heading={scene.heading}
-          points={scene.points}
-        />
-      );
+      return <BulletScene heading={scene.heading} points={scene.points} />;
     case "ComparisonScene":
       return (
         <ComparisonScene
@@ -55,19 +47,9 @@ const renderScene = (scene: any): React.ReactNode => {
         />
       );
     case "DiagramScene":
-      return (
-        <DiagramScene
-          heading={scene.heading}
-          steps={scene.steps}
-        />
-      );
+      return <DiagramScene heading={scene.heading} steps={scene.steps} />;
     case "TimelineScene":
-      return (
-        <TimelineScene
-          heading={scene.heading}
-          events={scene.events}
-        />
-      );
+      return <TimelineScene heading={scene.heading} events={scene.events} />;
     case "StatsScene":
       return (
         <StatsScene
@@ -86,19 +68,9 @@ const renderScene = (scene: any): React.ReactNode => {
         />
       );
     case "QuoteScene":
-      return (
-        <QuoteScene
-          quote={scene.quote}
-          attribution={scene.attribution}
-        />
-      );
+      return <QuoteScene quote={scene.quote} attribution={scene.attribution} />;
     case "OutroScene":
-      return (
-        <OutroScene
-          summary={scene.summary}
-          ctaText={scene.ctaText}
-        />
-      );
+      return <OutroScene summary={scene.summary} ctaText={scene.ctaText} />;
     default:
       return null;
   }
@@ -109,9 +81,7 @@ const getTopic = (scenes: any[]): string => {
   return titleScene ? titleScene.topic : "Educational Video";
 };
 
-export const VideoComposition: React.FC<{ scenes: any[] }> = ({
-  scenes,
-}) => {
+export const VideoComposition: React.FC<{ scenes: any[] }> = ({ scenes }) => {
   const topic = getTopic(scenes);
   const totalScenes = scenes.length;
 
@@ -123,31 +93,26 @@ export const VideoComposition: React.FC<{ scenes: any[] }> = ({
           const rendered = renderScene(scene);
           if (!rendered) return null;
 
+          const { intro, voice } = sceneExtras(scene);
+
           return (
-            <Series.Sequence
-              key={index}
-              durationInFrames={scene.duration_frames || duration}
-            >
-              {/* Scene content */}
-              <AbsoluteFill>
-                {rendered}
-              </AbsoluteFill>
+            <Series.Sequence key={index} durationInFrames={sceneFrames(scene, duration)}>
+              {/* 1) the slide's letters start after the cartoon has appeared */}
+              <Sequence from={intro}>
+                <AbsoluteFill>{rendered}</AbsoluteFill>
+              </Sequence>
 
-              {/* Optional picture / character layer */}
+              {/* 2) cartoon / character appears first */}
               <SceneOverlay scene={scene} />
-              {/* Audio for this scene */}
+
+              {/* 3) voice starts after the letters are on screen */}
               {scene.audio_file && (
-  <Audio src={staticFile(`audio/${scene.audio_file}`)} />
-)}
+                <Sequence from={intro + voice}>
+                  <Audio src={staticFile(`audio/${scene.audio_file}`)} />
+                </Sequence>
+              )}
 
-              {/* Presenter bar overlaid on every scene */}
-              <PresenterBar
-                topic={topic}
-                totalScenes={totalScenes}
-                currentScene={index}
-              />
-
-              {/* Transition flash at start of each scene */}
+              <PresenterBar topic={topic} totalScenes={totalScenes} currentScene={index} />
               <SceneTransition />
             </Series.Sequence>
           );
