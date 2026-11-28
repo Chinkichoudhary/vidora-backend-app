@@ -13,6 +13,7 @@ import { OutroScene } from "./OutroScene";
 import { PresenterBar } from "./PresenterBar";
 import { SceneTransition } from "./SceneTransition";
 import { SceneOverlay } from "./SceneOverlay";
+import { WhiteboardScene } from "./WhiteboardScene";
 import { sceneExtras, sceneFrames } from "./timing";
 
 const SCENE_DURATIONS: Record<string, number> = {
@@ -28,7 +29,10 @@ const SCENE_DURATIONS: Record<string, number> = {
   OutroScene: 210,
 };
 
-const renderScene = (scene: any): React.ReactNode => {
+const renderScene = (scene: any, span: number): React.ReactNode => {
+  if (scene.style === "whiteboard" && SCENE_DURATIONS[scene.type]) {
+    return <WhiteboardScene scene={scene} span={span} />;
+  }
   switch (scene.type) {
     case "TitleIntro":
       return <TitleIntro topic={scene.topic} />;
@@ -90,29 +94,31 @@ export const VideoComposition: React.FC<{ scenes: any[] }> = ({ scenes }) => {
       <Series>
         {scenes.map((scene, index) => {
           const duration = SCENE_DURATIONS[scene.type] || 150;
-          const rendered = renderScene(scene);
+          const total = sceneFrames(scene, duration);
+          const { intro, voice } = sceneExtras(scene);
+          const rendered = renderScene(scene, total - intro);
           if (!rendered) return null;
 
-          const { intro, voice } = sceneExtras(scene);
-
           return (
-            <Series.Sequence key={index} durationInFrames={sceneFrames(scene, duration)}>
-              {/* 1) the slide's letters start after the cartoon has appeared */}
+            <Series.Sequence key={index} durationInFrames={total}>
+              {/* the slide's letters start after the cartoon has appeared */}
               <Sequence from={intro}>
                 <AbsoluteFill>{rendered}</AbsoluteFill>
               </Sequence>
 
-              {/* 2) cartoon / character appears first */}
+              {/* cartoon / character appears first */}
               <SceneOverlay scene={scene} />
 
-              {/* 3) voice starts after the letters are on screen */}
+              {/* voice starts after the letters are on screen */}
               {scene.audio_file && (
                 <Sequence from={intro + voice}>
                   <Audio src={staticFile(`audio/${scene.audio_file}`)} />
                 </Sequence>
               )}
 
-              <PresenterBar topic={topic} totalScenes={totalScenes} currentScene={index} />
+              {scene.style !== "whiteboard" && (
+                <PresenterBar topic={topic} totalScenes={totalScenes} currentScene={index} />
+              )}
               <SceneTransition />
             </Series.Sequence>
           );
