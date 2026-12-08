@@ -14,7 +14,11 @@ import { PresenterBar } from "./PresenterBar";
 import { SceneTransition } from "./SceneTransition";
 import { SceneOverlay } from "./SceneOverlay";
 import { WhiteboardScene } from "./WhiteboardScene";
-import { sceneExtras, sceneFrames } from "./timing";
+import { Captions } from "./Captions";
+import { sceneExtras, sceneFrames, reservedSides, captionReserve, hasCaption } from "./timing";
+
+const W = 1280;
+const H = 720;
 
 const SCENE_DURATIONS: Record<string, number> = {
   TitleIntro: 150,
@@ -29,10 +33,7 @@ const SCENE_DURATIONS: Record<string, number> = {
   OutroScene: 210,
 };
 
-const renderScene = (scene: any, span: number): React.ReactNode => {
-  if (scene.style === "whiteboard" && SCENE_DURATIONS[scene.type]) {
-    return <WhiteboardScene scene={scene} span={span} />;
-  }
+const renderClassic = (scene: any): React.ReactNode => {
   switch (scene.type) {
     case "TitleIntro":
       return <TitleIntro topic={scene.topic} />;
@@ -80,6 +81,39 @@ const renderScene = (scene: any, span: number): React.ReactNode => {
   }
 };
 
+// Shrinks a classic slide into the free area beside a picture / character
+// and above the captions
+const FitBeside: React.FC<{
+  left: number;
+  right: number;
+  bottom: number;
+  children: React.ReactNode;
+}> = ({ left, right, bottom, children }) => {
+  if (!left && !right && !bottom) return <AbsoluteFill>{children}</AbsoluteFill>;
+  const availW = W - left - right;
+  const availH = H - bottom;
+  const s = Math.max(0.5, Math.min(1, availW / W, availH / H));
+  const x = left + (availW - W * s) / 2;
+  const y = (availH - H * s) / 2;
+  return (
+    <AbsoluteFill>
+      <div
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: W,
+          height: H,
+          transform: `translate(${x}px, ${y}px) scale(${s})`,
+          transformOrigin: "0 0",
+        }}
+      >
+        <AbsoluteFill>{children}</AbsoluteFill>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
 const getTopic = (scenes: any[]): string => {
   const titleScene = scenes.find((s) => s.type === "TitleIntro");
   return titleScene ? titleScene.topic : "Educational Video";
@@ -94,17 +128,44 @@ export const VideoComposition: React.FC<{ scenes: any[] }> = ({ scenes }) => {
       <Series>
         {scenes.map((scene, index) => {
           const duration = SCENE_DURATIONS[scene.type] || 150;
+          if (!SCENE_DURATIONS[scene.type]) return null;
+
           const total = sceneFrames(scene, duration);
           const { intro, voice } = sceneExtras(scene);
-          const rendered = renderScene(scene, total - intro);
-          if (!rendered) return null;
+          const { left, right } = reservedSides(scene, W);
+          const bottom = captionReserve(scene);
+          const showCaption = hasCaption(scene);
+          const isWhiteboard = scene.style === "whiteboard";
+
+          // captions start with the voice (or with the text on silent slides)
+          const startAt = scene.audio_file ? intro + voice : intro;
+          const audioFrames =
+            scene.audio_file && scene.audio_seconds ? Math.round(scene.audio_seconds * 30) : 0;
+          const capSpan = Math.max(
+            30,
+            audioFrames ? Math.min(audioFrames, total - startAt) : total - startAt - 12
+          );
+
+          const content = isWhiteboard ? (
+            <AbsoluteFill>
+              <WhiteboardScene
+                scene={scene}
+                span={total - intro}
+                padL={left}
+                padR={right}
+                padB={bottom}
+              />
+            </AbsoluteFill>
+          ) : (
+            <FitBeside left={left} right={right} bottom={bottom}>
+              {renderClassic(scene)}
+            </FitBeside>
+          );
 
           return (
             <Series.Sequence key={index} durationInFrames={total}>
               {/* the slide's letters start after the cartoon has appeared */}
-              <Sequence from={intro}>
-                <AbsoluteFill>{rendered}</AbsoluteFill>
-              </Sequence>
+              <Sequence from={intro}>{content}</Sequence>
 
               {/* cartoon / character appears first */}
               <SceneOverlay scene={scene} />
@@ -116,9 +177,17 @@ export const VideoComposition: React.FC<{ scenes: any[] }> = ({ scenes }) => {
                 </Sequence>
               )}
 
-              {scene.style !== "whiteboard" && (
+              {!isWhiteboard && (
                 <PresenterBar topic={topic} totalScenes={totalScenes} currentScene={index} />
               )}
+
+              {/* captions sit on top of everything else */}
+              {showCaption && (
+                <Sequence from={startAt}>
+                  <Captions text={String(scene.caption)} span={capSpan} />
+                </Sequence>
+              )}
+
               <SceneTransition />
             </Series.Sequence>
           );

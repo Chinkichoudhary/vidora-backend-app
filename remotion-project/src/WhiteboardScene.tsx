@@ -256,7 +256,15 @@ const card = (color: string): React.CSSProperties => ({
 });
 
 // ---------- the scene ----------
-export const WhiteboardScene: React.FC<{ scene: any; span: number }> = ({ scene, span }) => {
+// padL / padR = space taken by a picture or character on the left / right edge,
+// so the slide's text keeps out of its way.
+export const WhiteboardScene: React.FC<{
+  scene: any;
+  span: number;
+  padL?: number;
+  padR?: number;
+  padB?: number;
+}> = ({ scene, span, padL = 0, padR = 0, padB = 0 }) => {
   const frame = useCurrentFrame();
   const names = pickDoodles(allText(scene), 6);
   const BASE = 46;
@@ -500,7 +508,10 @@ export const WhiteboardScene: React.FC<{ scene: any; span: number }> = ({ scene,
           PAPER,
         fontFamily,
         color: INK,
-        padding: "52px 64px 84px",
+        paddingTop: 52,
+        paddingBottom: Math.max(84, padB),
+        paddingLeft: Math.max(64, padL),
+        paddingRight: padR > 0 ? padR : 64,
         flexDirection: "row",
         gap: 40,
       }}
@@ -509,25 +520,37 @@ export const WhiteboardScene: React.FC<{ scene: any; span: number }> = ({ scene,
         {body}
       </div>
 
+      {/* doodle + stick figure column: hidden when a picture / character sits on the right */}
+      {padR === 0 && (
+        <div
+          style={{
+            width: 250,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingTop: 10,
+          }}
+        >
+          <div style={{ width: 190, height: 190 }}>
+            <Doodle name={names[0]} p={prog(frame, 12, 40)} />
+          </div>
+          <div style={{ width: 210, height: 300 }}>
+            <Figure frame={frame} />
+          </div>
+        </div>
+      )}
+
       <div
         style={{
-          width: 250,
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingTop: 10,
+          position: "absolute",
+          left: Math.max(64, padL),
+          bottom: 28,
+          fontSize: 18,
+          color: "#9a9a9a",
+          letterSpacing: 2,
         }}
       >
-        <div style={{ width: 190, height: 190 }}>
-          <Doodle name={names[0]} p={prog(frame, 12, 40)} />
-        </div>
-        <div style={{ width: 210, height: 300 }}>
-          <Figure frame={frame} />
-        </div>
-      </div>
-
-      <div style={{ position: "absolute", left: 64, bottom: 28, fontSize: 18, color: "#9a9a9a", letterSpacing: 2 }}>
         VIDORA • LEARN VISUALLY
       </div>
     </AbsoluteFill>

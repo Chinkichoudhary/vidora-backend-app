@@ -1863,6 +1863,8 @@ def _sanitize_scene(raw, index):
         "duration_seconds": round(frames / 30, 1),
         "image_file": image_file,
         "style": raw.get("style") if raw.get("style") in ("classic", "whiteboard") else "classic",
+        "show_caption": raw.get("show_caption") is True,
+        "caption": _clean_text(raw.get("caption"), 600),
         "image_pos": _pos(raw.get("image_pos"), "top-right"),
         "image_size": _size(raw.get("image_size"), 15, 60, 26),
         "character": character,
