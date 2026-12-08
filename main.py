@@ -87,11 +87,7 @@ render_jobs: dict = {}
 create_tables()
 
 # --- temporary debug: prints all users to the server log on startup ---
-_debug_db = SessionLocal()
-print("========== USERS ==========")
-print(_debug_db.query(User).all())
-print("===========================")
-_debug_db.close()
+
 
 security = HTTPBearer(auto_error=False)
 
@@ -170,20 +166,6 @@ def get_current_user(
 
 # NOTE: exposes user id/email/name with no auth check — remove or protect
 # this before going live with real users.
-@app.get("/debug/users")
-def debug_users(db: Session = Depends(get_db)):
-    print("DB file:", os.path.abspath("vidora.db"))
-
-    users = db.query(User).all()
-
-    return [
-        {
-            "id": u.id,
-            "email": u.email,
-            "name": u.name
-        }
-        for u in users
-    ]
 
 @app.get("/test123")
 async def test123():
