@@ -1,3 +1,4 @@
+import volume_setup  # noqa: F401  (must run before the database is opened)
 from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -21,7 +22,6 @@ import uuid
 import asyncio
 import os
 import json
-import re
 import sys
 import subprocess
 import shutil
@@ -36,12 +36,13 @@ from razorpay_service import (
 import json as json_lib
 from datetime import datetime
 import logging
-import os
 import secrets
 import hashlib
 import hmac
 from sqlalchemy import func
 import wave
+from urllib.parse import urlparse
+
 LOG_FILE = "/tmp/pipeline.log"
 
 logging.basicConfig(
@@ -52,10 +53,7 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-# os.environ["CHROME_BIN"] = "/usr/bin/chromium"
-# os.environ["PUPPETEER_EXECUTABLE_PATH"] = "/usr/bin/chromium"
-# if os.name != "nt":
-#    os.environ["REMOTION_BROWSER_EXECUTABLE"] = "/usr/bin/chromium"
+
 app = FastAPI()
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000")
@@ -86,9 +84,6 @@ render_jobs: dict = {}
 
 create_tables()
 
-# --- temporary debug: prints all users to the server log on startup ---
-
-
 security = HTTPBearer(auto_error=False)
 
 
@@ -112,11 +107,13 @@ class VerifySubscriptionRequest(BaseModel):
     razorpay_subscription_id: str
     razorpay_signature: str
     plan: str
+
+
 class SendOtpRequest(BaseModel):
     name: str
     email: str
     password: str
-    turnstile_token: str =""
+    turnstile_token: str = ""  # no longer used; kept so old cached pages still work
 
 
 class VerifyOtpRequest(BaseModel):
@@ -129,48 +126,26 @@ class VerifyOtpRequest(BaseModel):
 class ResendOtpRequest(BaseModel):
     email: str
 
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ):
-    print("========== AUTH ==========")
-
     if credentials is None:
-        print("No credentials")
         return None
-
-    token = credentials.credentials
-    print("Token:", token)
-
-    payload = decode_token(token)
-
-    print("Decoded payload:", payload)
-
+    payload = decode_token(credentials.credentials)
     if payload is None:
-        print("decode_token() returned None")
         return None
-
     user_id = payload.get("sub")
-
-    print("User ID:", user_id)
-
     if user_id is None:
-        print("No sub in token")
         return None
+    return db.query(User).filter(User.id == int(user_id)).first()
 
-    user = db.query(User).filter(User.id == int(user_id)).first()
-
-    print("Database user:", user)
-
-    return user
-
-# NOTE: exposes user id/email/name with no auth check — remove or protect
-# this before going live with real users.
 
 @app.get("/test123")
 async def test123():
-    print("TEST123 ENDPOINT HIT", flush=True)
     return {"message": "backend is updated"}
+
 
 @app.get("/")
 def root():
@@ -322,22 +297,6 @@ def _find_user_by_email(db: Session, email: str):
     return db.query(User).filter(func.lower(User.email) == email).first()
 
 
-def verify_turnstile(token: str) -> bool:
-    secret = os.getenv("TURNSTILE_SECRET_KEY")
-    if not secret:
-        raise HTTPException(status_code=500, detail="Verification is not configured")
-    try:
-        r = http_requests.post(
-            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-            data={"secret": secret, "response": token},
-            timeout=10,
-        )
-        return r.json().get("success") is True
-    except Exception as e:
-        print("Turnstile error:", e, flush=True)
-        return False
-
-
 def send_otp_email(to_email: str, name: str, otp: str):
     api_key = os.getenv("BREVO_API_KEY")
     sender = os.getenv("BREVO_SENDER_EMAIL")
@@ -380,6 +339,7 @@ def signup_disabled():
         detail="Please sign up using email verification.",
     )
 
+
 ip_send_log: dict = {}
 IP_SEND_LIMIT = 8
 IP_SEND_WINDOW = 3600  # seconds
@@ -404,7 +364,6 @@ def _check_ip_limit(ip: str):
         )
     recent.append(now)
     ip_send_log[ip] = recent
-
 
 
 @app.post("/auth/send-otp")
@@ -646,23 +605,14 @@ async def start_render(
 
     def run_pipeline(text: str, jid: str):
         print("THREAD STARTED", flush=True)
-
-        import asyncio
-
+        loop = asyncio.new_event_loop()
         try:
-            loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-
-            print("RUNNING PIPELINE", flush=True)
-
             loop.run_until_complete(pipeline(text, jid))
-
             print("PIPELINE FINISHED", flush=True)
-
-        except Exception as e:
+        except Exception:
             import traceback
             traceback.print_exc()
-
         finally:
             loop.close()
 
@@ -699,20 +649,10 @@ async def pipeline(extracted_text: str, job_id: str):
 
         has_audio = PLAN_HAS_AUDIO.get(plan, True)
 
-        target_scene_count = estimate_scene_count(
-            duration_minutes,
-            has_audio
-        )
+        target_scene_count = estimate_scene_count(duration_minutes, has_audio)
 
-        print(
-            f"[{job_id}] Duration: {duration_minutes} minutes",
-            flush=True
-        )
-
-        print(
-            f"[{job_id}] Target scenes: {target_scene_count}",
-            flush=True
-        )
+        print(f"[{job_id}] Duration: {duration_minutes} minutes", flush=True)
+        print(f"[{job_id}] Target scenes: {target_scene_count}", flush=True)
 
         result = generate_scene_json(
             extracted_text,
@@ -721,25 +661,16 @@ async def pipeline(extracted_text: str, job_id: str):
 
         if not result or not result.get("valid"):
             render_jobs[job_id]["status"] = "error"
-            render_jobs[job_id]["error"] = (
-                "Could not generate valid scenes."
-            )
+            render_jobs[job_id]["error"] = "Could not generate valid scenes."
             return
 
         scenes = result["scenes"]
-
-        print(
-            f"[{job_id}] Generated {len(scenes)} scenes",
-            flush=True
-        )
+        print(f"[{job_id}] Generated {len(scenes)} scenes", flush=True)
 
         # ============================================================
         # STEP 2: GENERATE VOICEOVER
         # ============================================================
-        print(
-            f"[{job_id}] Step: Generating voiceover",
-            flush=True
-        )
+        print(f"[{job_id}] Step: Generating voiceover", flush=True)
 
         render_jobs[job_id]["step"] = "Generating voiceover"
 
@@ -753,10 +684,7 @@ async def pipeline(extracted_text: str, job_id: str):
             voice=voice
         )
 
-        print(
-            f"[{job_id}] Audio generated for {len(audio_results)} scenes",
-            flush=True
-        )
+        print(f"[{job_id}] Audio generated for {len(audio_results)} scenes", flush=True)
 
         # ============================================================
         # STEP 3: BUILD FINAL SCENE DATA
@@ -765,265 +693,117 @@ async def pipeline(extracted_text: str, job_id: str):
         total_frames = 0
 
         for i, scene in enumerate(scenes):
-
             if i >= len(audio_results):
-                raise Exception(
-                    f"Audio result missing for scene {i + 1}"
-                )
+                raise Exception(f"Audio result missing for scene {i + 1}")
 
             audio_info = audio_results[i]
-
-            duration_frames = audio_info.get(
-                "duration_frames",
-                150
-            )
-
+            duration_frames = audio_info.get("duration_frames", 150)
             total_frames += duration_frames
-
-            audio_filename = audio_info.get(
-                "audio_filename"
-            )
+            audio_filename = audio_info.get("audio_filename")
 
             final_scenes.append({
                 **scene,
-
                 "audio_file": audio_filename,
-
                 "audio_url": (
-                    BASE_URL
-                    + "/audio/"
-                    + str(audio_filename)
+                    BASE_URL + "/audio/" + str(audio_filename)
                     if audio_filename
                     else None
                 ),
-
-                "narration": audio_info.get(
-                    "narration",
-                    ""
-                ),
-
-                "duration_seconds": audio_info.get(
-                    "duration_seconds",
-                    4.0
-                ),
-
+                "narration": audio_info.get("narration", ""),
+                "duration_seconds": audio_info.get("duration_seconds", 4.0),
                 "duration_frames": duration_frames,
             })
+
         render_jobs[job_id]["scenes"] = final_scenes
-        print(
-            f"[{job_id}] Total frames: {total_frames}",
-            flush=True
-        )
+        print(f"[{job_id}] Total frames: {total_frames}", flush=True)
 
         # ============================================================
         # STEP 4: COPY AUDIO INTO REMOTION PUBLIC FOLDER
         # ============================================================
-        os.makedirs(
-            REMOTION_PUBLIC_AUDIO,
-            exist_ok=True
-        )
-
-        audio_source_dir = os.path.join(
-            BASE_DIR,
-            "audio_output"
-        )
+        os.makedirs(REMOTION_PUBLIC_AUDIO, exist_ok=True)
+        audio_source_dir = os.path.join(BASE_DIR, "audio_output")
 
         for scene in final_scenes:
-
             audio_file = scene.get("audio_file")
-
             if not audio_file:
                 continue
 
-            src = os.path.join(
-                audio_source_dir,
-                audio_file
-            )
-
-            dst = os.path.join(
-                REMOTION_PUBLIC_AUDIO,
-                audio_file
-            )
+            src = os.path.join(audio_source_dir, audio_file)
+            dst = os.path.join(REMOTION_PUBLIC_AUDIO, audio_file)
 
             if os.path.exists(src):
-
-                shutil.copy2(
-                    src,
-                    dst
-                )
-
-                print(
-                    f"[{job_id}] Copied audio: {audio_file}",
-                    flush=True
-                )
-
+                shutil.copy2(src, dst)
+                print(f"[{job_id}] Copied audio: {audio_file}", flush=True)
             else:
+                print(f"[{job_id}] WARNING: Audio not found: {src}", flush=True)
 
-                print(
-                    f"[{job_id}] WARNING: Audio not found: {src}",
-                    flush=True
-                )
-
-        print(
-            f"[{job_id}] Audio copied to Remotion public folder",
-            flush=True
-        )
+        print(f"[{job_id}] Audio copied to Remotion public folder", flush=True)
 
         # ============================================================
         # STEP 5: UPDATE sampleScenes.ts
         # ============================================================
-        sample_scenes_path = os.path.join(
-            REMOTION_PROJECT_PATH,
-            "src",
-            "sampleScenes.ts"
-        )
+        sample_scenes_path = os.path.join(REMOTION_PROJECT_PATH, "src", "sampleScenes.ts")
 
-        scenes_json = json.dumps(
-            final_scenes,
-            indent=2,
-            ensure_ascii=False
-        )
+        scenes_json = json.dumps(final_scenes, indent=2, ensure_ascii=False)
+        sample_scenes_content = "export const sampleScenes = " + scenes_json + ";\n"
 
-        sample_scenes_content = (
-            "export const sampleScenes = "
-            + scenes_json
-            + ";\n"
-        )
-
-        with open(
-            sample_scenes_path,
-            "w",
-            encoding="utf-8"
-        ) as f:
-
+        with open(sample_scenes_path, "w", encoding="utf-8") as f:
             f.write(sample_scenes_content)
 
-        print(
-            f"[{job_id}] sampleScenes.ts updated",
-            flush=True
-        )
+        print(f"[{job_id}] sampleScenes.ts updated", flush=True)
 
         # ============================================================
         # STEP 6: PREPARE REMOTION OUTPUT
         # ============================================================
         render_jobs[job_id]["step"] = "Rendering video"
+        print(f"[{job_id}] Step: Rendering video", flush=True)
 
-        print(
-            f"[{job_id}] Step: Rendering video",
-            flush=True
-        )
+        out_dir = os.path.join(REMOTION_PROJECT_PATH, "out")
+        os.makedirs(out_dir, exist_ok=True)
 
-        out_dir = os.path.join(
-            REMOTION_PROJECT_PATH,
-            "out"
-        )
-
-        os.makedirs(
-            out_dir,
-            exist_ok=True
-        )
-
-        output_filename = (
-            f"{video_id}_video.mp4"
-        )
-
-        output_file = os.path.abspath(
-            os.path.join(
-                out_dir,
-                output_filename
-            )
-        )
+        output_filename = f"{video_id}_video.mp4"
+        output_file = os.path.abspath(os.path.join(out_dir, output_filename))
 
         if os.path.exists(output_file):
             try:
                 os.remove(output_file)
             except PermissionError:
-                print(
-                    f"[{job_id}] Existing output file is locked. "
-                    f"Waiting before continuing...",
-                    flush=True
-                )
+                print(f"[{job_id}] Existing output file is locked. Waiting before continuing...", flush=True)
                 await asyncio.sleep(2)
-
                 if os.path.exists(output_file):
-                    raise Exception(
-                        f"Output file is locked: {output_file}"
-                    )
+                    raise Exception(f"Output file is locked: {output_file}")
 
-        print(
-            f"[{job_id}] Output file: {output_file}",
-            flush=True
-        )
+        print(f"[{job_id}] Output file: {output_file}", flush=True)
 
         # ============================================================
         # STEP 7: FIND REMOTION EXECUTABLE
         # ============================================================
         if os.name == "nt":
-
-            remotion_cmd = os.path.join(
-                REMOTION_PROJECT_PATH,
-                "node_modules",
-                ".bin",
-                "remotion.cmd"
-            )
-
+            remotion_cmd = os.path.join(REMOTION_PROJECT_PATH, "node_modules", ".bin", "remotion.cmd")
         else:
+            remotion_cmd = os.path.join(REMOTION_PROJECT_PATH, "node_modules", ".bin", "remotion")
 
-            remotion_cmd = os.path.join(
-                REMOTION_PROJECT_PATH,
-                "node_modules",
-                ".bin",
-                "remotion"
-            )
-
-        remotion_cmd = os.path.abspath(
-            remotion_cmd
-        )
+        remotion_cmd = os.path.abspath(remotion_cmd)
 
         if not os.path.exists(remotion_cmd):
+            raise Exception(f"Remotion executable not found: {remotion_cmd}")
 
-            raise Exception(
-                f"Remotion executable not found: "
-                f"{remotion_cmd}"
-            )
-
-        print(
-            f"[{job_id}] Remotion executable found: "
-            f"{remotion_cmd}",
-            flush=True
-        )
+        print(f"[{job_id}] Remotion executable found: {remotion_cmd}", flush=True)
 
         # ============================================================
         # STEP 8: BUILD REMOTION COMMAND
         # ============================================================
         if os.name == "nt":
-
             command = [
-                "cmd.exe",
-                "/d",
-                "/s",
-                "/c",
-                remotion_cmd,
-                "render",
-                "src/index.ts",
-                "FullVideo",
-                output_file,
-                "--overwrite",
-                "--log=verbose",
-                "--concurrency=1",
+                "cmd.exe", "/d", "/s", "/c", remotion_cmd,
+                "render", "src/index.ts", "FullVideo", output_file,
+                "--overwrite", "--log=verbose", "--concurrency=1",
             ]
-
         else:
-
             command = [
                 remotion_cmd,
-                "render",
-                "src/index.ts",
-                "FullVideo",
-                output_file,
-                "--overwrite",
-                "--log=verbose",
-                "--concurrency=1",
+                "render", "src/index.ts", "FullVideo", output_file,
+                "--overwrite", "--log=verbose", "--concurrency=1",
             ]
 
         # ============================================================
@@ -1033,133 +813,40 @@ async def pipeline(extracted_text: str, job_id: str):
 
         if os.name != "nt":
             command += [
-               "--chromium-flag=--no-sandbox",
-               "--chromium-flag=--disable-setuid-sandbox",
-               "--chromium-flag=--disable-dev-shm-usage",
-               "--chromium-flag=--disable-gpu",
-               "--chromium-flag=--use-gl=swiftshader",
+                "--chromium-flag=--no-sandbox",
+                "--chromium-flag=--disable-setuid-sandbox",
+                "--chromium-flag=--disable-dev-shm-usage",
+                "--chromium-flag=--disable-gpu",
+                "--chromium-flag=--use-gl=swiftshader",
             ]
-
         else:
-
-            env.pop(
-                "CHROME_BIN",
-                None
-            )
-
-            env.pop(
-                "PUPPETEER_EXECUTABLE_PATH",
-                None
-            )
-
-            env.pop(
-                "REMOTION_BROWSER_EXECUTABLE",
-                None
-            )
+            env.pop("CHROME_BIN", None)
+            env.pop("PUPPETEER_EXECUTABLE_PATH", None)
+            env.pop("REMOTION_BROWSER_EXECUTABLE", None)
 
         # ============================================================
         # STEP 10: DEBUG INFORMATION
         # ============================================================
-        print(
-            "========== REMOTION DEBUG ==========",
-            flush=True
-        )
-
-        print(
-            "Operating system:",
-            os.name,
-            flush=True
-        )
-
-        print(
-            "Python:",
-            sys.executable,
-            flush=True
-        )
-
-        print(
-            "Node:",
-            shutil.which("node"),
-            flush=True
-        )
-
-        print(
-            "NPM:",
-            shutil.which("npm"),
-            flush=True
-        )
-
-        print(
-            "NPX:",
-            shutil.which("npx"),
-            flush=True
-        )
-
-        print(
-            "Remotion:",
-            remotion_cmd,
-            flush=True
-        )
-
-        print(
-            "Remotion exists:",
-            os.path.exists(remotion_cmd),
-            flush=True
-        )
-
-        print(
-            "Working directory:",
-            REMOTION_PROJECT_PATH,
-            flush=True
-        )
-
-        print(
-            "Output:",
-            output_file,
-            flush=True
-        )
-
-        print(
-            "Command:",
-            command,
-            flush=True
-        )
-
-        print(
-            "====================================",
-            flush=True
-        )
+        print("========== REMOTION DEBUG ==========", flush=True)
+        print("Operating system:", os.name, flush=True)
+        print("Python:", sys.executable, flush=True)
+        print("Node:", shutil.which("node"), flush=True)
+        print("Remotion:", remotion_cmd, flush=True)
+        print("Working directory:", REMOTION_PROJECT_PATH, flush=True)
+        print("Output:", output_file, flush=True)
+        print("Command:", command, flush=True)
+        print("====================================", flush=True)
 
         # ============================================================
         # STEP 11: RUN REMOTION
         # ============================================================
-        print(
-            f"[{job_id}] ABOUT TO RUN REMOTION",
-            flush=True
-        )
+        print(f"[{job_id}] ABOUT TO RUN REMOTION", flush=True)
 
-        stdout_log = os.path.join(
-            REMOTION_PROJECT_PATH,
-            "remotion_stdout.txt"
-        )
+        stdout_log = os.path.join(REMOTION_PROJECT_PATH, "remotion_stdout.txt")
+        stderr_log = os.path.join(REMOTION_PROJECT_PATH, "remotion_stderr.txt")
 
-        stderr_log = os.path.join(
-            REMOTION_PROJECT_PATH,
-            "remotion_stderr.txt"
-        )
-
-        # Open logs so Remotion output is written continuously.
-        with open(
-            stdout_log,
-            "w",
-            encoding="utf-8",
-            errors="replace"
-        ) as stdout_file, open(
-            stderr_log,
-            "w",
-            encoding="utf-8",
-            errors="replace"
-        ) as stderr_file:
+        with open(stdout_log, "w", encoding="utf-8", errors="replace") as stdout_file, \
+             open(stderr_log, "w", encoding="utf-8", errors="replace") as stderr_file:
 
             process = subprocess.Popen(
                 command,
@@ -1171,22 +858,13 @@ async def pipeline(extracted_text: str, job_id: str):
                 shell=False,
             )
 
-            print(
-                f"[{job_id}] Remotion PID: "
-                f"{process.pid}",
-                flush=True
-            )
+            print(f"[{job_id}] Remotion PID: {process.pid}", flush=True)
 
-            # --------------------------------------------------------
-            # Wait for Remotion while periodically checking the output.
-            # --------------------------------------------------------
             timeout_seconds = 1800
             start_time = time.time()
 
             while True:
-
                 return_code = process.poll()
-
                 if return_code is not None:
                     break
 
@@ -1194,293 +872,121 @@ async def pipeline(extracted_text: str, job_id: str):
 
                 # Show progress every 10 seconds.
                 if int(elapsed) % 10 == 0:
-
                     if os.path.exists(output_file):
-
                         try:
-                            file_size = os.path.getsize(
-                                output_file
-                            )
-
+                            file_size = os.path.getsize(output_file)
                             print(
-                                f"[{job_id}] Rendering... "
-                                f"{int(elapsed)}s | "
-                                f"Current MP4 size: "
-                                f"{file_size:,} bytes",
-                                flush=True
+                                f"[{job_id}] Rendering... {int(elapsed)}s | Current MP4 size: {file_size:,} bytes",
+                                flush=True,
                             )
-
                         except OSError:
                             pass
-
                     else:
+                        print(f"[{job_id}] Rendering... {int(elapsed)}s | MP4 not created yet", flush=True)
 
-                        print(
-                            f"[{job_id}] Rendering... "
-                            f"{int(elapsed)}s | "
-                            f"MP4 not created yet",
-                            flush=True
-                        )
-
-                    await asyncio.sleep(1)
-
-                else:
-                    await asyncio.sleep(1)
+                await asyncio.sleep(1)
 
                 if elapsed > timeout_seconds:
-
-                    print(
-                        f"[{job_id}] Remotion exceeded "
-                        f"{timeout_seconds} seconds.",
-                        flush=True
-                    )
-
+                    print(f"[{job_id}] Remotion exceeded {timeout_seconds} seconds.", flush=True)
                     try:
                         process.kill()
                     except Exception:
                         pass
-
-                    raise Exception(
-                        "Remotion render timed out after "
-                        "15 minutes."
-                    )
+                    raise Exception("Remotion render timed out after 30 minutes.")
 
         # ============================================================
         # STEP 12: REMOTION FINISHED
         # ============================================================
-        print(
-            f"[{job_id}] REMOTION PROCESS FINISHED",
-            flush=True
-        )
+        print(f"[{job_id}] REMOTION PROCESS FINISHED", flush=True)
+        print(f"[{job_id}] REMOTION RETURN CODE: {process.returncode}", flush=True)
 
-        print(
-            f"[{job_id}] REMOTION RETURN CODE: "
-            f"{process.returncode}",
-            flush=True
-        )
-
-        # Read the logs after the process has finished.
         try:
-
-            with open(
-                stdout_log,
-                "r",
-                encoding="utf-8",
-                errors="replace"
-            ) as f:
-
+            with open(stdout_log, "r", encoding="utf-8", errors="replace") as f:
                 remotion_stdout = f.read()
-
         except Exception:
-
             remotion_stdout = ""
 
         try:
-
-            with open(
-                stderr_log,
-                "r",
-                encoding="utf-8",
-                errors="replace"
-            ) as f:
-
+            with open(stderr_log, "r", encoding="utf-8", errors="replace") as f:
                 remotion_stderr = f.read()
-
         except Exception:
-
             remotion_stderr = ""
 
-        print(
-            "========== REMOTION STDOUT ==========",
-            flush=True
-        )
-
-        print(
-            remotion_stdout[-10000:],
-            flush=True
-        )
-
-        print(
-            "========== REMOTION STDERR ==========",
-            flush=True
-        )
-
-        print(
-            remotion_stderr[-10000:],
-            flush=True
-        )
+        print("========== REMOTION STDOUT ==========", flush=True)
+        print(remotion_stdout[-10000:], flush=True)
+        print("========== REMOTION STDERR ==========", flush=True)
+        print(remotion_stderr[-10000:], flush=True)
 
         # ============================================================
         # STEP 13: CHECK RENDER RESULT
         # ============================================================
-        output_exists = os.path.exists(
-            output_file
-        )
+        output_exists = os.path.exists(output_file)
+        output_size = os.path.getsize(output_file) if output_exists else 0
 
-        output_size = (
-            os.path.getsize(output_file)
-            if output_exists
-            else 0
-        )
+        print(f"[{job_id}] OUTPUT EXISTS: {output_exists}", flush=True)
+        print(f"[{job_id}] OUTPUT SIZE: {output_size:,} bytes", flush=True)
+        print(f"[{job_id}] OUTPUT PATH: {output_file}", flush=True)
 
-        print(
-            f"[{job_id}] OUTPUT EXISTS: "
-            f"{output_exists}",
-            flush=True
-        )
-
-        print(
-            f"[{job_id}] OUTPUT SIZE: "
-            f"{output_size:,} bytes",
-            flush=True
-        )
-
-        print(
-            f"[{job_id}] OUTPUT PATH: "
-            f"{output_file}",
-            flush=True
-        )
-
-        # If Remotion failed AND no valid output exists,
-        # report the actual Remotion error.
         if process.returncode != 0:
-
             if output_exists and output_size > 100000:
-
                 print(
-                    f"[{job_id}] Remotion returned "
-                    f"{process.returncode}, but a valid "
-                    f"MP4 exists. Continuing.",
-                    flush=True
+                    f"[{job_id}] Remotion returned {process.returncode}, but a valid MP4 exists. Continuing.",
+                    flush=True,
                 )
-
             else:
-
-                error_message = (
-                    "Remotion render failed."
-                )
-
+                error_message = "Remotion render failed."
                 if remotion_stderr:
-                    error_message += (
-                        "\n\n"
-                        + remotion_stderr[-5000:]
-                    )
-
+                    error_message += "\n\n" + remotion_stderr[-5000:]
                 elif remotion_stdout:
-                    error_message += (
-                        "\n\n"
-                        + remotion_stdout[-5000:]
-                    )
-
-                raise Exception(
-                    error_message
-                )
+                    error_message += "\n\n" + remotion_stdout[-5000:]
+                raise Exception(error_message)
 
         if not output_exists:
-
-            raise Exception(
-                "Remotion completed but the MP4 "
-                "file was not created:\n"
-                + output_file
-            )
+            raise Exception("Remotion completed but the MP4 file was not created:\n" + output_file)
 
         if output_size < 100000:
-
             raise Exception(
-                "Remotion produced an MP4 file, "
-                "but the file is unexpectedly small: "
+                "Remotion produced an MP4 file, but the file is unexpectedly small: "
                 f"{output_size} bytes"
             )
 
         # ============================================================
         # STEP 14: COPY VIDEO TO SERVED DIRECTORY
         # ============================================================
-        serve_dir = os.path.join(
-            BASE_DIR,
-            "audio_output"
-        )
+        serve_dir = os.path.join(BASE_DIR, "audio_output")
+        os.makedirs(serve_dir, exist_ok=True)
 
-        os.makedirs(
-            serve_dir,
-            exist_ok=True
-        )
+        serve_path = os.path.join(serve_dir, output_filename)
+        shutil.copy2(output_file, serve_path)
 
-        serve_path = os.path.join(
-            serve_dir,
-            output_filename
-        )
-
-        shutil.copy2(
-            output_file,
-            serve_path
-        )
-
-        print(
-            f"[{job_id}] Video copied to:",
-            serve_path,
-            flush=True
-        )
+        print(f"[{job_id}] Video copied to:", serve_path, flush=True)
 
         # ============================================================
         # STEP 15: FINALIZE JOB
         # ============================================================
         render_jobs[job_id]["status"] = "done"
+        render_jobs[job_id]["step"] = "Finalizing your video"
+        render_jobs[job_id]["video_url"] = BASE_URL + "/audio/" + output_filename
+        render_jobs[job_id]["total_duration_seconds"] = round(total_frames / 30, 1)
 
-        render_jobs[job_id]["step"] = (
-            "Finalizing your video"
-        )
-
-        render_jobs[job_id]["video_url"] = (
-            BASE_URL
-            + "/audio/"
-            + output_filename
-        )
-
-        render_jobs[job_id]["total_duration_seconds"] = (
-            round(
-                total_frames / 30,
-                1
-            )
-        )
-
-        print(
-            f"[{job_id}] VIDEO READY: "
-            f"{render_jobs[job_id]['video_url']}",
-            flush=True
-        )
+        print(f"[{job_id}] VIDEO READY: {render_jobs[job_id]['video_url']}", flush=True)
 
         # ============================================================
         # STEP 16: SAVE VIDEO TO DATABASE
         # ============================================================
-        user_id = render_jobs[job_id].get(
-            "user_id"
-        )
-
-        topic = render_jobs[job_id].get(
-            "topic",
-            "Educational Video"
-        )
+        user_id = render_jobs[job_id].get("user_id")
+        topic = render_jobs[job_id].get("topic", "Educational Video")
 
         if user_id:
-
             try:
-
                 db = SessionLocal()
 
                 video_record = Video(
                     user_id=user_id,
                     topic=topic,
-                    video_url=(
-                        BASE_URL
-                        + "/audio/"
-                        + output_filename
-                    ),
-                    duration_seconds=int(
-                        total_frames / 30
-                    ),
-                    scene_count=len(
-                        final_scenes
-                    ),
+                    video_url=BASE_URL + "/audio/" + output_filename,
+                    duration_seconds=int(total_frames / 30),
+                    scene_count=len(final_scenes),
                 )
 
                 db.add(video_record)
@@ -1488,40 +994,19 @@ async def pipeline(extracted_text: str, job_id: str):
                 render_jobs[job_id]["video_db_id"] = video_record.id
                 db.close()
 
-                print(
-                    f"[{job_id}] Video saved to database "
-                    f"for user {user_id}",
-                    flush=True
-                )
+                print(f"[{job_id}] Video saved to database for user {user_id}", flush=True)
 
             except Exception as db_err:
-
-                print(
-                    f"[{job_id}] Failed to save video "
-                    f"to DB: {db_err}",
-                    flush=True
-                )
+                print(f"[{job_id}] Failed to save video to DB: {db_err}", flush=True)
 
     # ================================================================
     # PIPELINE ERROR HANDLER
     # ================================================================
     except Exception as e:
-
-        print(
-            f"[{job_id}] PIPELINE EXCEPTION:",
-            str(e),
-            flush=True
-        )
+        print(f"[{job_id}] PIPELINE EXCEPTION:", str(e), flush=True)
 
         render_jobs[job_id]["status"] = "error"
-
-        render_jobs[job_id]["step"] = (
-            render_jobs[job_id].get(
-                "step",
-                "Processing"
-            )
-        )
-
+        render_jobs[job_id]["step"] = render_jobs[job_id].get("step", "Processing")
         render_jobs[job_id]["error"] = str(e)
 
 
@@ -1666,13 +1151,9 @@ def billing_status(current_user=Depends(get_current_user)):
     }
 
 
-
-
-## ======================================================================
+# ======================================================================
 # VIDEO EDITOR: edit right after generation, Save replaces the video
 # ======================================================================
-from urllib.parse import urlparse
-
 AUDIO_DIR_ABS = os.path.join(BASE_DIR, "audio_output")
 EDIT_MAX_SCENES = 40
 EDIT_MIN_FRAMES = 90        # 3 seconds
@@ -1683,8 +1164,14 @@ EDIT_CHARACTERS = ("robot", "bulb", "rocket", "owl")
 EDIT_POSITIONS = ("right", "left", "top-right", "bottom-right", "bottom-left")
 EDIT_MAX_IMAGE_BYTES = 8 * 1024 * 1024
 EDIT_MAX_PHOTO_SEARCHES = 100
+EDIT_MAX_MUSIC_BYTES = 15 * 1024 * 1024
 render_lock = threading.Lock()
 photo_allowlist: dict = {}   # job_id -> photo URLs returned by search
+
+# built-in music library: put .mp3 files in remotion-project/public/music
+MUSIC_LIB_DIR = os.path.join(REMOTION_PROJECT_PATH, "public", "music")
+os.makedirs(MUSIC_LIB_DIR, exist_ok=True)
+app.mount("/music-files", StaticFiles(directory=MUSIC_LIB_DIR), name="music-files")
 
 
 def _detect_image_ext(data: bytes):
@@ -1694,6 +1181,14 @@ def _detect_image_ext(data: bytes):
         return ".png"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return ".webp"
+    return None
+
+
+def _detect_music_ext(data: bytes):
+    if data[:3] == b"ID3" or (len(data) > 1 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
+        return ".mp3"
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return ".wav"
     return None
 
 
@@ -1856,6 +1351,28 @@ def _sanitize_scene(raw, index):
             n = default
         return max(lo, min(hi, n))
 
+    # ---- background music (stored on the first slide only) ----
+    music_file = None
+    music_volume = 0.15
+    if index == 0:
+        mf = raw.get("music_file") or None
+        if mf:
+            mf = str(mf)
+            ok_name = os.path.basename(mf) == mf and mf.lower().endswith((".mp3", ".wav"))
+            in_lib = ok_name and os.path.exists(os.path.join(MUSIC_LIB_DIR, mf))
+            in_up = ok_name and "_music_" in mf and os.path.exists(os.path.join(AUDIO_DIR_ABS, mf))
+            if not (in_lib or in_up):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The background music file is missing. Please choose it again.",
+                )
+            music_file = mf
+        try:
+            music_volume = float(raw.get("music_volume", 0.15))
+        except (TypeError, ValueError):
+            music_volume = 0.15
+        music_volume = max(0.02, min(0.6, music_volume))
+
     scene.update({
         "audio_file": audio_file,
         "audio_seconds": audio_seconds if audio_file else None,
@@ -1870,6 +1387,8 @@ def _sanitize_scene(raw, index):
         "character": character,
         "char_pos": _pos(raw.get("char_pos"), "bottom-right"),
         "char_size": _size(raw.get("char_size"), 10, 35, 18),
+        "music_file": music_file,
+        "music_volume": music_volume if music_file else None,
     })
     return scene
 
@@ -2072,6 +1591,7 @@ def edit_search_photos(
         del allowed[: len(allowed) - 300]
     return {"photos": photos}
 
+
 @app.post("/edit/{job_id}/use-photo")
 def edit_use_photo(
     job_id: str,
@@ -2104,6 +1624,40 @@ def edit_use_photo(
     with open(os.path.join(AUDIO_DIR_ABS, filename), "wb") as fh:
         fh.write(r.content)
     return {"image_file": filename}
+
+
+# ---------------- background music: built-in library + upload ----------------
+@app.get("/music-library")
+def music_library():
+    items = []
+    try:
+        for f in sorted(os.listdir(MUSIC_LIB_DIR)):
+            if f.lower().endswith((".mp3", ".wav")):
+                label = os.path.splitext(f)[0].replace("-", " ").replace("_", " ").title()
+                items.append({"file": f, "label": label})
+    except OSError:
+        pass
+    return {"tracks": items}
+
+
+@app.post("/edit/{job_id}/upload-music")
+async def edit_upload_music(
+    job_id: str,
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+):
+    _get_owned_job(job_id, current_user)
+    data = await file.read()
+    if len(data) > EDIT_MAX_MUSIC_BYTES:
+        raise HTTPException(status_code=413, detail="That music file is too large (15 MB max).")
+    ext = _detect_music_ext(data)
+    if not ext:
+        raise HTTPException(status_code=400, detail="Please upload an MP3 or WAV file.")
+    os.makedirs(AUDIO_DIR_ABS, exist_ok=True)
+    filename = f"{job_id}_music_{uuid.uuid4().hex[:8]}{ext}"
+    with open(os.path.join(AUDIO_DIR_ABS, filename), "wb") as fh:
+        fh.write(data)
+    return {"music_file": filename}
 
 
 # ---------------- render + save ----------------
@@ -2158,6 +1712,13 @@ def rerender_job(new_id: str):
                         os.path.join(AUDIO_DIR_ABS, f),
                         os.path.join(media_dir, f),
                     )
+
+            # uploaded background music -> remotion/public/music-user
+            music_user_dir = os.path.join(REMOTION_PROJECT_PATH, "public", "music-user")
+            os.makedirs(music_user_dir, exist_ok=True)
+            mf = scenes[0].get("music_file") if scenes else None
+            if mf and "_music_" in mf and os.path.exists(os.path.join(AUDIO_DIR_ABS, mf)):
+                shutil.copy2(os.path.join(AUDIO_DIR_ABS, mf), os.path.join(music_user_dir, mf))
 
             sample_path = os.path.join(REMOTION_PROJECT_PATH, "src", "sampleScenes.ts")
             with open(sample_path, "w", encoding="utf-8") as fh:
